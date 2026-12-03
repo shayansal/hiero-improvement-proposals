@@ -10,7 +10,7 @@ needs-hiero-approval: Yes
 needs-hedera-review: Yes
 status: Draft
 created: 2026-09-09
-updated: 2026-10-01
+updated: 2026-10-01, 2026-12-03
 ---
 
 ## Abstract
@@ -23,7 +23,11 @@ This proposal defines wire encodings, canonical transaction rules, failure behav
 
 ## Motivation
 
-Ed25519 and ECDSA(secp256k1) rely on discrete-logarithm problems that a sufficiently capable quantum computer could solve with Shor's algorithm. A migration path must be designed and deployed before such a computer exists, because public keys revealed on-ledger may otherwise become targets for later compromise.
+Ed25519 and ECDSA(secp256k1) rely on discrete-logarithm problems that a sufficiently capable quantum computer could solve with Shor's algorithm. A migration path must be designed and deployed before such a computer exists. On a Hiero network every account's public key is part of public state from the moment the account is created, so an adversary with such a computer could forge signatures for any account whose key policy still accepts a classical key alone.
+
+On 2 December 2026 the U.S. National Security Agency (NSA) advised the owners, operators, and vendors of National Security Systems to accelerate their transition to post-quantum cryptography immediately, and published the advisory *Immediate Actions to Push Toward Post-Quantum* ([NSA press release](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/), [advisory](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF)). The NSA reports that frontier AI companies have responsibly disclosed to the U.S. government recent discoveries affecting the security of some cryptographic systems in use today, and it treats these discoveries, together with progress in quantum computing, as a significant threat to systems that protect sensitive information. A joint statement issued the same day by the Office of the National Cyber Director, the NSA, and CISA assesses that these advances do not present an immediate and widespread threat, and calls on industry and government to upgrade their digital infrastructure expeditiously ([joint statement](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/)). The NSA asks system owners to inventory the public-key algorithms and digital signatures they depend on, and to give priority to quantum-resistant firmware signatures and hardware roots of trust, because those are hard to update once deployed.
+
+Ledger account keys are hard to update for similar reasons. They are long-lived, they are public, and replacing them needs action from every key holder, which takes years across an ecosystem. The protocol support has to exist well before holders need it. This HIP provides that support for Hiero transaction signatures. It does not claim compliance with the NSA's CNSA 2.0 requirements for National Security Systems; see [Relation to CNSA 2.0 and current guidance](#relation-to-cnsa-20-and-current-guidance).
 
 Post-quantum signatures impose meaningful costs. ML-DSA-44 public keys and signatures are much larger than their classical counterparts, and verification has a different CPU and implementation profile. Stateful hash-based signatures also create unsafe backup and recovery failure modes for ordinary wallets. A Hiero profile therefore needs more than a new algorithm tag: it needs deterministic wire rules, replay-domain separation, bounded verification work, safe activation, and an explicit accounting of network and storage costs.
 
@@ -33,9 +37,23 @@ HCPQ v1 chooses the finalized FIPS 204 ML-DSA-44 primitive as a conservative bas
 
 ### Why ML-DSA-44
 
-ML-DSA is standardized in FIPS 204 and is intended for digital signature generation and verification in the presence of quantum-capable adversaries. ML-DSA-44 is the smallest standardized ML-DSA parameter set and is therefore the least costly FIPS 204 starting point for transaction authorization.
+ML-DSA is standardized in FIPS 204 and is intended for digital signature generation and verification in the presence of quantum-capable adversaries. ML-DSA-44 is the smallest standardized ML-DSA parameter set and is therefore the least costly FIPS 204 starting point for transaction authorization. It is also the only FIPS 204 parameter set for which two signatures fit in one transaction under the current size limit; see [Relation to CNSA 2.0 and current guidance](#relation-to-cnsa-20-and-current-guidance).
 
 Falcon-512, the basis for the future FN-DSA standard, has substantially smaller signatures and fast verification. However, draft FIPS 206 remains under development at the time of this HIP, and secure signing has unusually demanding floating-point, sampling, fault, and side-channel requirements. HCPQ v1 reserves no Falcon wire identifier. A later HIP can define an FN-DSA profile after the standard and hardened implementations are stable.
+
+### Relation to CNSA 2.0 and current guidance
+
+The NSA's CNSA 2.0 suite specifies ML-DSA-87 for digital signatures in National Security Systems ([CNSA 2.0 FAQ](https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF)). Hiero networks are not National Security Systems, and HCPQ v1 makes no claim of CNSA 2.0 compliance. The deciding constraint for a transaction profile is size. The table below gives serialized `Transaction` sizes for a 60-byte `CryptoTransfer` body, computed in the same way as the table in [Multi-signer transactions and the transaction size limit](#multi-signer-transactions-and-the-transaction-size-limit), against the default `transaction.maxBytes` of 6,144 bytes:
+
+| Parameter set | NIST security category | Signature | Public key | One signature | Two signatures |
+|---|---:|---:|---:|---:|---:|
+| ML-DSA-44 | 2 | 2,420 bytes | 1,312 bytes | 2,528 bytes | 4,988 bytes |
+| ML-DSA-65 | 3 | 3,309 bytes | 1,952 bytes | 3,417 bytes | 6,766 bytes (exceeds the limit) |
+| ML-DSA-87 | 5 | 4,627 bytes | 2,592 bytes | 4,735 bytes | 9,402 bytes (exceeds the limit) |
+
+With one signature, ML-DSA-65 leaves room for a `TransactionBody` of at most 2,786 bytes and ML-DSA-87 for at most 1,468 bytes. Neither allows a second post-quantum signer, so neither could serve a payer and a second HCPQ-keyed account in the same transaction.
+
+The Cryptography Incident Review Group (CIRG), in its assessment of the lattice results published in November 2026, recommends that adopters use the highest security level their application can support ([CIRG statement](https://cirg.org/statements/1/)). HCPQ v1 keeps ML-DSA-44 because of the size constraint above, and its algorithm identifier registry (see [Key identifier](#key-identifier)) lets a later HIP add ML-DSA-65 or ML-DSA-87 with its own identifier and wire fields without changing HCPQ v1 transcripts. Whether v1 should also define ML-DSA-87 is listed under [Open Issues](#open-issues).
 
 ### Why the full public key remains in entity state
 
@@ -61,7 +79,7 @@ Signing parsed semantic fields while accepting several protobuf encodings risks 
 
 ## Specification
 
-The keyword **MUST** is normative.
+The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** in this section and the rest of this HIP are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) when, and only when, they appear in all capitals.
 
 ### Primitive and encodings
 
@@ -161,7 +179,7 @@ bytes ML_DSA_44 = 7;
 
 For this signature type, `pubKeyPrefix` MUST contain exactly the 32-byte HCPQ `key_id`; it is not a variable-length prefix. The signature field MUST contain exactly the 2,420-byte raw signature.
 
-`Key` field 9 and `SignaturePair` field 7 were unassigned on `hiero-consensus-node` `main` on 2026-09-30. If either number is taken before this HIP is accepted, the next free number is used and this section is updated.
+`Key` field 9 and `SignaturePair` field 7 were unassigned on `hiero-consensus-node` `main` on 2026-09-30 and were still unassigned on 2026-12-03. If either number is taken before this HIP is accepted, the next free number is used and this section is updated.
 
 ### Canonical `TransactionBody` rule
 
@@ -244,11 +262,13 @@ Existing `KeyList` and `ThresholdKey` semantics are unchanged. For example, a tw
 
 Networks and wallets SHOULD support staged migration: add a post-quantum key under a multi-key policy, verify operational recovery, then consider removing the classical key only after the ecosystem and network have met their adoption criteria.
 
-## Impact on Mirror Node
+A policy that requires both an HCPQ signature and a classical signature stays secure as long as either the module-lattice assumptions behind ML-DSA or the discrete-logarithm assumption behind the classical key holds. When a wallet or SDK adds an HCPQ key to an entity, it SHOULD by default create such a policy, for example a `KeyList` containing the existing Ed25519 or ECDSA(secp256k1) key and the new HCPQ key. This follows the CIRG's recommendation to combine schemes with different mathematical foundations ([CIRG statement](https://cirg.org/statements/1/)). The policy needs one HCPQ signature and one classical signature per transaction, 2,630 bytes for a 60-byte body, so it works with the initial `hcpq.maxSignaturesPerTransaction = 1`. A policy that consists of an HCPQ key alone remains valid, but it SHOULD be an explicit choice of the key holder rather than a wallet default.
+
+### Impact on Mirror Node
 
 Mirror nodes and protobuf consumers must preserve and expose the new `Key.ML_DSA_44` and `SignaturePair.ML_DSA_44` fields. Public keys add 1,312 bytes wherever an entity key is stored or emitted. Each HCPQ signature adds 2,452 bytes of signature material and key identifier before protobuf tags and length prefixes. Unknown-field handling and software-version sequencing must prevent older consumers from silently misrepresenting these values.
 
-## Impact on SDK
+### Impact on SDK
 
 SDKs must add ML-DSA-44 key generation/import, secure private-key storage, exact public-key and signature encodings, HCPQ key-ID derivation, canonical `TransactionBody` serialization, ledger-ID selection from a trusted network profile, and the HCPQ transcript. SDKs must refuse shortened key identifiers and malformed lengths, and they must pass the published signature and canonical-body vectors. Hardware-wallet and remote-signer protocols require explicit support; software fallback is not evidence of side-channel-resistant signing.
 
@@ -257,6 +277,17 @@ SDKs must add ML-DSA-44 key generation/import, secure private-key storage, exact
 The protobuf additions use previously unassigned oneof field numbers. Existing Ed25519 and ECDSA(secp256k1) key and signature semantics remain unchanged, and their transactions do not acquire the new canonicalization requirement.
 
 Activation requires a coordinated network upgrade. Older nodes that do not understand the new fields reject them during strict parsing, so HCPQ must remain disabled until every consensus node and required downstream consumer is upgraded. Once an entity changes its controlling policy to require HCPQ, older wallets and SDKs cannot authorize that entity; migration tooling must communicate this clearly and retain a tested recovery path.
+
+## Network Optionality
+
+HCPQ is optional for each network, following [HIP-1, Networks and HIP Adoption](./hip-1.md#networks-and-hip-adoption).
+
+- **Mandatory or optional:** optional. No other functionality depends on HCPQ, and Ed25519 and ECDSA(secp256k1) keys, signatures, and transaction encodings behave the same whether or not a network enables it.
+- **Configuration and defaults:** HCPQ is controlled by the network properties `hcpq.enabled` (default `false`) and `hcpq.maxSignaturesPerTransaction` (default `1`), described under [Activation and resource bound](#activation-and-resource-bound). A network that never changes them never accepts an HCPQ key or signature.
+- **Networks that do not enable HCPQ:** transactions that carry an HCPQ signature, and transactions that would store a `Key.ML_DSA_44`, fail with `NOT_SUPPORTED`. No HCPQ keys or signatures enter state, records, block streams, or mirror-node data. SDKs SHOULD report `NOT_SUPPORTED` as "post-quantum signatures are not enabled on this network" rather than as a generic failure.
+- **Code that ships to every network:** the new protobuf fields and the parsing and verification code are part of every Hiero release. The canonical `TransactionBody` rule applies only to transactions that carry an HCPQ signature, so it has no effect on a network that does not enable HCPQ.
+- **Disabling after adoption:** while HCPQ is disabled, an entity whose key policy requires an HCPQ signature cannot authorize transactions. A network SHOULD NOT disable HCPQ once such entities exist, except as an emergency measure announced together with a recovery plan.
+- **Independent adoption:** every HCPQ signature commits to the ledger identifier of the network it was made for, so enabling HCPQ on one network never makes its signatures valid on another, and each network can adopt it on its own schedule.
 
 ## Security Implications
 
@@ -269,6 +300,7 @@ The principal security considerations are:
 - **Canonicalization:** every implementation must agree on exact accepted bytes. The published canonical-body vectors cover duplicate fields, explicit default values, field ordering (including `.proto` declaration order), overlong varints and lengths, unpacked repeated fields, truncation, trailing bytes, invalid UTF-8, and unknown fields. Each alternate encoding in them parses to the same `TransactionBody` as a canonical one, so only the canonical rule rejects it.
 - **Replay:** the configured ledger ID and purpose-specific domain/context prevent cross-ledger and cross-protocol reuse when implemented as specified.
 - **Key identification:** complete 32-byte identifiers are mandatory. Implementations must never fall back to ordinary prefix matching.
+- **Cryptanalytic progress against module lattices:** on 30 November 2026 Anthropic published results on lattice cryptography, including a quantum algorithm with better asymptotic scaling for problems on integral and module lattices, the problem family behind ML-DSA ([results and formal proofs](https://github.com/anthropics/formal-math/tree/main/lattices)). The CIRG's initial assessment calls the attack galactic, finds that it falls far short of compromising the current NIST standards, and puts its cost against ML-DSA-44 well beyond 2<sup>1000</sup> quantum operations even under assumptions favourable to the attacker ([CIRG statement](https://cirg.org/statements/1/)). The CIRG recommends continuing the migration to post-quantum cryptography, choosing the highest security level an application can support, combining schemes with different mathematical foundations, and building systems so that individual schemes can be replaced quickly. HCPQ answers the last two with the hybrid default in [Mixed and migration policies](#mixed-and-migration-policies) and the algorithm identifier registry in [Key identifier](#key-identifier). The security level is an open issue.
 - **Migration:** post-quantum algorithms do not protect an account that still permits a vulnerable classical key alone. Conversely, prematurely requiring HCPQ can lock out unsupported wallets.
 - **Provider isolation:** a reference implementation should avoid mutating a JVM-wide cryptographic-provider registry and must pin and review its provider version.
 
@@ -293,7 +325,7 @@ The acceptance target and corresponding fee/throttle schedule are governance dec
 
 HCPQ v1 should be described as “a Hedera transaction profile for standardized ML-DSA-44,” not as a newly invented signature algorithm and not as Falcon. The shortest useful mental model is:
 
-1. store the large ML-DSA public key once in the entity's normal key policy;
+1. store the large ML-DSA public key once in the entity's normal key policy, by default next to the existing classical key;
 2. put its full 32-byte HCPQ identifier beside each transaction signature;
 3. sign one canonical, ledger-bound transaction digest; and
 4. activate only after the network, wallets, fees, and audits are ready.
@@ -323,6 +355,10 @@ The smaller signature is attractive, but draft-standard churn and signing-side i
 
 XMSS and LMS require durable one-time state coordination. Wallet restore, multi-device use, concurrent signing, and backup rollback can cause catastrophic state reuse. These schemes are not proposed for general account transaction signing.
 
+### Stateless hash-based signatures (SLH-DSA) in v1
+
+SLH-DSA, standardized in FIPS 205, depends only on the security of its hash function, so pairing it with ML-DSA would give a hybrid of two post-quantum schemes with different mathematical foundations. Its smallest standardized signatures, SLH-DSA-SHA2-128s and SLH-DSA-SHAKE-128s, are 7,856 bytes each, which exceeds the 6,144-byte transaction limit on its own. SLH-DSA would therefore need large-transaction support and is left to a future HIP that can allocate its own algorithm identifier.
+
 ### A global public-key registry
 
 A registry avoids storing the full key in every entity but adds a new state authority, proof-of-possession ceremony, rotation and deletion rules, rent, collision behavior, and historical lookup requirements. Reusing the existing entity key model is smaller in protocol surface and keeps authorization self-contained.
@@ -340,6 +376,7 @@ Existing threshold and key-list policies already express classical-plus-post-qua
 - Run the published signature and canonical-body vectors in at least two independent SDK implementations, and extend them with any cases those implementations find. The vectors now cover the transcript, key identifiers, deterministic signatures, invalid signatures, and canonical and non-canonical `TransactionBody` encodings. Cross-language agreement on canonical bytes is the main prerequisite for SDK support.
 - Determine fees and ingress throttles from representative multi-node capacity tests.
 - Decide the initial network value for `hcpq.maxSignaturesPerTransaction` (one or two) after mixed-key and two-signature benchmarks. More than two requires a separate change to `transaction.maxBytes` or to large-transaction support.
+- Decide whether HCPQ v1 should also allocate ML-DSA-87, the CNSA 2.0 parameter set, or ML-DSA-65 under the algorithm identifier registry. Both give a higher NIST security category, as the CIRG recommends, but each fits only one signature per transaction within the current size limit (see [Relation to CNSA 2.0 and current guidance](#relation-to-cnsa-20-and-current-guidance)).
 - Define SDK, remote-signer, HSM, hardware-wallet, and key-backup interoperability profiles.
 - Specify mirror-node presentation and historical key-query behavior.
 - Decide whether a future HIP should extend arbitrary-message and smart-contract authorization APIs with a trusted ledger-bound HCPQ domain.
@@ -348,9 +385,17 @@ Existing threshold and key-list policies already express classical-plus-post-qua
 ## References
 
 - [NIST FIPS 204: Module-Lattice-Based Digital Signature Standard](https://csrc.nist.gov/pubs/fips/204/final)
+- [NIST FIPS 205: Stateless Hash-Based Digital Signature Standard](https://csrc.nist.gov/pubs/fips/205/final)
 - [NIST Post-Quantum Cryptography project status](https://csrc.nist.gov/Projects/post-quantum-cryptography)
+- [NSA, "NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems", press release, 2 December 2026](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/)
+- [NSA, "Immediate Actions to Push Toward Post-Quantum", cybersecurity advisory, December 2026](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF)
+- [ONCD, NSA, and CISA, "Joint Statement on Recent Advances in Cryptographic and Cybersecurity Capabilities", 2 December 2026](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/)
+- [NSA, Commercial National Security Algorithm Suite 2.0 (CNSA 2.0) FAQ](https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF)
+- [Cryptography Incident Review Group, "Initial Assessment of Anthropic's Findings on Lattice Cryptography", 30 November 2026](https://cirg.org/statements/1/)
+- [Anthropic, lattice cryptography results and formal proofs](https://github.com/anthropics/formal-math/tree/main/lattices)
 - [Hiero Improvement Proposal Process](./hip-1.md)
 - [Hedera `basic_types.proto`](https://github.com/hiero-ledger/hiero-consensus-node/blob/main/hapi/hedera-protobuf-java-api/src/main/proto/services/basic_types.proto)
+- [Discussion and review history of this HIP: pull request #1550](https://github.com/hiero-ledger/hiero-improvement-proposals/pull/1550)
 
 ## Copyright/license
 
